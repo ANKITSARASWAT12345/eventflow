@@ -1,6 +1,9 @@
 package com.eventflow.outbox;
 
 
+import com.eventflow.common.exception.EventNotFoundException;
+import com.eventflow.event.domain.WebhookEvent;
+import com.eventflow.event.persistence.WebhookEventRepository;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.stereotype.Service;
 
@@ -12,12 +15,22 @@ public class OutboxCompletionService {
 
 
     private  final EventOutboxRepository outboxRepository;
+    private final WebhookEventRepository webhookEventRepository;
+
+
 
     public OutboxCompletionService(
-            EventOutboxRepository outboxRepository
+            EventOutboxRepository outboxRepository,
+            WebhookEventRepository webhookEventRepository
     ) {
+
         this.outboxRepository = outboxRepository;
+        this.webhookEventRepository = webhookEventRepository;
+
+
     }
+
+
 
     @Transactional
     public boolean markPublished(UUID eventId, UUID claimToken) {
@@ -28,8 +41,18 @@ public class OutboxCompletionService {
                 Instant.now()
         );
 
-        return updated == 1;
+        if (updated != 1) {
+            return false;
+        }
+
+        WebhookEvent event = webhookEventRepository.findById(eventId)
+                .orElseThrow(() -> new EventNotFoundException(eventId));
+
+        event.markPublished();
+
+        return true;
     }
+
 
 
     @Transactional
@@ -58,8 +81,21 @@ public class OutboxCompletionService {
                 nextRetryAt
         );
 
-        return updated == 1;
+        if (updated != 1) {
+            return false;
+        }
+
+        if (nextAttempt >= 5) {
+
+            WebhookEvent event = webhookEventRepository.findById(eventId)
+                    .orElseThrow(() -> new EventNotFoundException(eventId));
+
+            event.markFailed();
+        }
+
+        return true;
     }
+
 
 
 }

@@ -67,4 +67,35 @@ public class WebhookEvent {
         return createdAt;
     }
 
+    public void markPublished() {
+        if (!"ACCEPTED".equals(this.status)) {
+            throw new IllegalStateException(
+                    "Only ACCEPTED events can be marked as PUBLISHED"
+            );
+        }
+
+        this.status = "PUBLISHED";
+    }
+
+    public void markFailed() {
+        if (!"ACCEPTED".equals(this.status)) {
+            throw new IllegalStateException(
+                    "Only ACCEPTED events can be marked as FAILED"
+            );
+        }
+
+        this.status = "FAILED";
+    }
+
+    public void markAcceptedForReplay() {
+        if (!"FAILED".equals(this.status)) {
+            throw new IllegalStateException(
+                    "Only FAILED events can be accepted for replay"
+            );
+        }
+
+        this.status = "ACCEPTED";
+    }
+
+
 }

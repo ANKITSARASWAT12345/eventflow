@@ -60,16 +60,20 @@ public class EventService {
     }
 
     @Transactional
-    public void replayEvent(UUID eventId){
+    public void replayEvent(UUID eventId) {
 
         EventOutbox outbox = eventOutboxRepository.findByEventId(eventId)
                 .orElseThrow(() -> new EventNotFoundException(eventId));
 
+        WebhookEvent event = webhookEventRepository.findById(eventId)
+                .orElseThrow(() -> new EventNotFoundException(eventId));
+
         outbox.replay();
+        event.markAcceptedForReplay();
 
         eventOutboxRepository.save(outbox);
-
     }
+
 
 
     private EventResponse toResponse(WebhookEvent event) {
