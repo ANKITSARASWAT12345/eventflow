@@ -15,23 +15,6 @@ public interface EventOutboxRepository extends JpaRepository<EventOutbox, UUID> 
 
     Optional<EventOutbox> findByEventId(UUID eventId);
 
-
-//    @Query(value = """
-//    SELECT *
-//    FROM event_outbox
-//    WHERE status = :status
-//      AND (next_retry_at IS NULL OR next_retry_at <= :now)
-//    ORDER BY created_at ASC
-//    LIMIT :batchSize
-//    FOR UPDATE SKIP LOCKED
-//    """, nativeQuery = true)
-//    List<EventOutbox> findEligiblePendingEvents(
-//            @Param("status") String status,
-//            @Param("now") Instant now,
-//            @Param("batchSize") int batchSize
-//    );
-
-
     @Query(value = """
     SELECT *
     FROM event_outbox
@@ -45,17 +28,6 @@ public interface EventOutboxRepository extends JpaRepository<EventOutbox, UUID> 
             @Param("now") Instant now,
             @Param("batchSize") int batchSize
     );
-
-//    @Query(value = """
-//    SELECT *
-//    FROM event_outbox
-//    WHERE status = 'PROCESSING'
-//      AND locked_at <= :leaseExpiry
-//    ORDER BY locked_at ASC
-//    """, nativeQuery = true)
-//    List<EventOutbox> findExpiredClaims(
-//            @Param("leaseExpiry") Instant leaseExpiry
-//    );
 
 
     @Query(value = """
@@ -98,14 +70,8 @@ public interface EventOutboxRepository extends JpaRepository<EventOutbox, UUID> 
     UPDATE event_outbox
     SET attempts = attempts + 1,
         last_error = :error,
-        status = CASE
-            WHEN attempts + 1 >= 5 THEN 'FAILED'
-            ELSE 'PENDING'
-        END,
-        next_retry_at = CASE
-            WHEN attempts + 1 >= 5 THEN NULL
-            ELSE CAST(:nextRetryAt AS TIMESTAMP WITH TIME ZONE)
-        END,
+       status = :nextStatus,
+       next_retry_at = CAST(:nextRetryAt AS TIMESTAMP WITH TIME ZONE),
         locked_at = NULL,
         claim_token = NULL
     WHERE event_id = :eventId
@@ -116,6 +82,7 @@ public interface EventOutboxRepository extends JpaRepository<EventOutbox, UUID> 
             @Param("eventId") UUID eventId,
             @Param("claimToken") UUID claimToken,
             @Param("error") String error,
+            @Param("nextStatus") String nextStatus,
             @Param("nextRetryAt") Instant nextRetryAt
     );
 

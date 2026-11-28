@@ -16,16 +16,19 @@ public class OutboxCompletionService {
 
     private  final EventOutboxRepository outboxRepository;
     private final WebhookEventRepository webhookEventRepository;
+    private final OutboxRetryPolicy retryPolicy;
 
 
 
     public OutboxCompletionService(
             EventOutboxRepository outboxRepository,
-            WebhookEventRepository webhookEventRepository
+            WebhookEventRepository webhookEventRepository,
+            OutboxRetryPolicy retryPolicy
     ) {
 
         this.outboxRepository = outboxRepository;
         this.webhookEventRepository = webhookEventRepository;
+        this.retryPolicy = retryPolicy;
 
 
     }
@@ -55,6 +58,7 @@ public class OutboxCompletionService {
 
 
 
+
     @Transactional
     public boolean markFailure(
             UUID eventId,
@@ -62,22 +66,22 @@ public class OutboxCompletionService {
             int currentAttempts,
             String error
     ) {
-
         int nextAttempt = currentAttempts + 1;
 
-        Instant nextRetryAt = null;
+        Instant now = Instant.now();
 
-        if (nextAttempt < 5) {
-            long delaySeconds =
-                    (long) Math.pow(2, nextAttempt) * 10;
+        boolean exhausted = retryPolicy.hasExhausted(nextAttempt);
 
-            nextRetryAt = Instant.now().plusSeconds(delaySeconds);
-        }
+        Instant nextRetryAt =
+                retryPolicy.calculateNextRetryAt(nextAttempt, now);
+
+        String nextStatus = exhausted ? "FAILED" : "PENDING";
 
         int updated = outboxRepository.markFailureIfClaimed(
                 eventId,
                 claimToken,
                 error,
+                nextStatus,
                 nextRetryAt
         );
 
@@ -85,8 +89,7 @@ public class OutboxCompletionService {
             return false;
         }
 
-        if (nextAttempt >= 5) {
-
+        if (exhausted) {
             WebhookEvent event = webhookEventRepository.findById(eventId)
                     .orElseThrow(() -> new EventNotFoundException(eventId));
 
@@ -95,6 +98,7 @@ public class OutboxCompletionService {
 
         return true;
     }
+
 
 
 

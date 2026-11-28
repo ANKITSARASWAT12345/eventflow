@@ -47,6 +47,13 @@ eventflow:
     topic: eventflow.events
   outbox:
     batch-size: 100
+
+    retry:
+      max-attempts: 5
+      initial-delay: 20s
+      multiplier: 2
+
     worker:
       enabled: true
+
     poll-interval-ms: 5000
