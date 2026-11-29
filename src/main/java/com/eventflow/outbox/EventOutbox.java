@@ -142,11 +142,7 @@ public class EventOutbox {
 
     }
 
-    public void releaseForRetry() {
-        this.status = "PENDING";
-        this.lockedAt = null;
-        this.claimToken = null;
-    }
+
 
     public void recoverExpiredClaim() {
         if (!"PROCESSING".equals(this.status)) {
@@ -160,24 +156,7 @@ public class EventOutbox {
         this.claimToken = null;
     }
 
-    public void markRetryableFailure(String error) {
-        this.attempts++;
-        this.lastError = error;
-        this.lockedAt = null;
-        this.status = "PENDING";
-        this.claimToken = null;
 
-        if (this.attempts >= 5) {
-            this.status = "FAILED";
-            this.nextRetryAt=null;
-            return;
-        }
-
-        long delaySeconds = (long) Math.pow(2, this.attempts) * 10;
-
-        this.nextRetryAt = Instant.now().plusSeconds(delaySeconds);
-
-    }
 
     //replay method
 

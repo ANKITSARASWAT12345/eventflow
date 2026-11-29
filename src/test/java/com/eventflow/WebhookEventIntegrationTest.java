@@ -2,6 +2,7 @@
 package com.eventflow;
 
 import com.eventflow.outbox.*;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +16,26 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import org.springframework.dao.DataAccessException;
+import com.eventflow.event.persistence.WebhookEventRepository;
+import com.eventflow.outbox.EventOutboxRepository;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.reset;
+
 
 import java.util.UUID;
 
@@ -51,6 +72,18 @@ class WebhookEventIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private OutboxClaimService concurrentClaimService;
+
+    @MockitoSpyBean
+    private EventOutboxRepository eventOutboxRepository;
+
+    @BeforeEach
+    void cleanDatabase() {
+        jdbcTemplate.update("DELETE FROM event_outbox");
+        jdbcTemplate.update("DELETE FROM webhook_events");
+    }
 
     @Autowired
     private OutboxClaimService claimService;
@@ -504,7 +537,345 @@ class WebhookEventIntegrationTest {
     }
 
 
+    @Test
+    void expiredClaimShouldBeRecoveredAndClaimTokenCleared() throws Exception {
 
+        // 1. Create an event through the actual API.
+        String requestBody = """
+            {
+              "eventType": "order.created",
+              "payload": {
+                "orderId": "ORD-RECOVERY-101"
+              }
+            }
+            """;
+
+        String response = mockMvc.perform(post("/api/v1/events")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(requestBody))
+                .andExpect(status().isCreated())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        String eventId = com.jayway.jsonpath.JsonPath.read(
+                response, "$.eventId"
+        );
+
+        UUID eventUUID = UUID.fromString(eventId);
+
+        // 2. Claim the event.
+        var claimedEvents = claimService.claimPendingEvents(1);
+
+        assertEquals(1, claimedEvents.size());
+
+        UUID oldClaimToken = claimedEvents.get(0).getClaimToken();
+        assertNotNull(oldClaimToken);
+
+        // 3. Simulate a worker crash by making the claim expired.
+        jdbcTemplate.update(
+                """
+                UPDATE event_outbox
+                SET locked_at = CURRENT_TIMESTAMP - INTERVAL '5 minutes'
+                WHERE event_id = ?
+                """,
+                eventUUID
+        );
+
+        // 4. Recover expired claims.
+        int recovered = claimService.recoverExpiredClaims();
+
+        assertEquals(1, recovered);
+
+        // 5. Verify database state.
+        String status = jdbcTemplate.queryForObject(
+                "SELECT status FROM event_outbox WHERE event_id = ?",
+                String.class,
+                eventUUID
+        );
+
+        Boolean claimCleared = jdbcTemplate.queryForObject(
+                """
+                SELECT locked_at IS NULL AND claim_token IS NULL
+                FROM event_outbox
+                WHERE event_id = ?
+                """,
+                Boolean.class,
+                eventUUID
+        );
+
+        assertEquals("PENDING", status);
+        assertEquals(Boolean.TRUE, claimCleared);
+    }
+
+    @Test
+    void staleClaimTokenShouldNotCompleteReclaimedEvent() throws Exception {
+
+        // 1. Create an event through the API.
+        String requestBody = """
+            {
+              "eventType": "order.created",
+              "payload": {
+                "orderId": "ORD-STALE-101"
+              }
+            }
+            """;
+
+        String response = mockMvc.perform(post("/api/v1/events")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(requestBody))
+                .andExpect(status().isCreated())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        String eventId = com.jayway.jsonpath.JsonPath.read(
+                response, "$.eventId"
+        );
+
+        UUID eventUUID = UUID.fromString(eventId);
+
+        // 2. Worker A claims the event.
+        var firstClaim = claimService.claimPendingEvents(1);
+
+        assertEquals(1, firstClaim.size());
+
+        UUID oldClaimToken = firstClaim.get(0).getClaimToken();
+
+        // 3. Simulate Worker A crashing.
+        jdbcTemplate.update(
+                """
+                UPDATE event_outbox
+                SET locked_at = CURRENT_TIMESTAMP - INTERVAL '5 minutes'
+                WHERE event_id = ?
+                """,
+                eventUUID
+        );
+
+        // 4. Recover the expired claim.
+        assertEquals(1, claimService.recoverExpiredClaims());
+
+        // 5. Worker B claims the recovered event.
+        var secondClaim = claimService.claimPendingEvents(1);
+
+        assertEquals(1, secondClaim.size());
+
+        UUID newClaimToken = secondClaim.get(0).getClaimToken();
+
+        assertNotNull(newClaimToken);
+        assertNotEquals(oldClaimToken, newClaimToken);
+
+        // 6. Worker A tries completing the event using its stale token.
+        boolean completed = completionService.markPublished(
+                eventUUID,
+                oldClaimToken
+        );
+
+        assertFalse(completed);
+
+        // 7. Verify Worker B still owns the event.
+        String outboxStatus = jdbcTemplate.queryForObject(
+                "SELECT status FROM event_outbox WHERE event_id = ?",
+                String.class,
+                eventUUID
+        );
+
+        String eventStatus = jdbcTemplate.queryForObject(
+                "SELECT status FROM webhook_events WHERE event_id = ?",
+                String.class,
+                eventUUID
+        );
+
+        assertEquals("PROCESSING", outboxStatus);
+        assertEquals("ACCEPTED", eventStatus);
+    }
+
+
+    @Test
+    void activeClaimShouldNotBeRecovered() throws Exception {
+
+        // 1. Create an event.
+        String requestBody = """
+            {
+              "eventType": "order.created",
+              "payload": {
+                "orderId": "ORD-ACTIVE-101"
+              }
+            }
+            """;
+
+        String response = mockMvc.perform(post("/api/v1/events")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(requestBody))
+                .andExpect(status().isCreated())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        String eventId = com.jayway.jsonpath.JsonPath.read(
+                response, "$.eventId"
+        );
+
+        UUID eventUUID = UUID.fromString(eventId);
+
+        // 2. Claim the event.
+        var claimedEvents = claimService.claimPendingEvents(1);
+
+        assertEquals(1, claimedEvents.size());
+
+        UUID claimToken = claimedEvents.get(0).getClaimToken();
+        assertNotNull(claimToken);
+
+        // 3. Attempt recovery while the lease is still active.
+        int recovered = claimService.recoverExpiredClaims();
+
+        assertEquals(0, recovered);
+
+        // 4. Verify the claim remains untouched.
+        String status = jdbcTemplate.queryForObject(
+                "SELECT status FROM event_outbox WHERE event_id = ?",
+                String.class,
+                eventUUID
+        );
+
+        Boolean claimPreserved = jdbcTemplate.queryForObject(
+                """
+                SELECT locked_at IS NOT NULL AND claim_token = ?
+                FROM event_outbox
+                WHERE event_id = ?
+                """,
+                Boolean.class,
+                claimToken,
+                eventUUID
+        );
+
+        assertEquals("PROCESSING", status);
+        assertEquals(Boolean.TRUE, claimPreserved);
+    }
+
+    @Test
+    void shouldReturnBadRequestWhenPayloadIsNotObject() throws Exception {
+
+        String requestBody = """
+            {
+              "eventType": "order.created",
+              "payload": "invalid-payload"
+            }
+            """;
+
+        mockMvc.perform(post("/api/v1/events")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(requestBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.message")
+                        .value("Event payload must be a JSON object"));
+    }
+
+
+    @Test
+    void eventShouldRollbackWhenOutboxCreationFails() throws Exception {
+
+        doThrow(new RuntimeException("Simulated outbox failure"))
+                .when(eventOutboxRepository)
+                .save(any(EventOutbox.class));
+
+        String requestBody = """
+            {
+              "eventType": "order.created",
+              "payload": {
+                "orderId": "ORD-ROLLBACK-101"
+              }
+            }
+            """;
+
+        mockMvc.perform(post("/api/v1/events")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(requestBody))
+                .andExpect(status().isInternalServerError());
+
+        Integer eventCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM webhook_events",
+                Integer.class
+        );
+
+        Integer outboxCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM event_outbox",
+                Integer.class
+        );
+
+        assertEquals(0, eventCount);
+        assertEquals(0, outboxCount);
+
+        reset(eventOutboxRepository);
+    }
+
+
+    @Test
+    void concurrentWorkersShouldClaimDifferentEvents() throws Exception {
+
+        String firstRequest = """
+            {
+              "eventType": "order.created",
+              "payload": {"orderId": "ORD-CONCURRENT-101"}
+            }
+            """;
+
+        String secondRequest = """
+            {
+              "eventType": "order.created",
+              "payload": {"orderId": "ORD-CONCURRENT-102"}
+            }
+            """;
+
+        mockMvc.perform(post("/api/v1/events")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(firstRequest))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/v1/events")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(secondRequest))
+                .andExpect(status().isCreated());
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch startSignal = new CountDownLatch(1);
+
+        try {
+            Future<List<EventOutbox>> firstWorker = executor.submit(() -> {
+                startSignal.await();
+                return concurrentClaimService.claimPendingEvents(1);
+            });
+
+            Future<List<EventOutbox>> secondWorker = executor.submit(() -> {
+                startSignal.await();
+                return concurrentClaimService.claimPendingEvents(1);
+            });
+
+            startSignal.countDown();
+
+            List<EventOutbox> firstClaims =
+                    firstWorker.get(10, TimeUnit.SECONDS);
+
+            List<EventOutbox> secondClaims =
+                    secondWorker.get(10, TimeUnit.SECONDS);
+
+            Set<UUID> claimedEventIds = new HashSet<>();
+
+            firstClaims.forEach(outbox ->
+                    claimedEventIds.add(outbox.getEventId()));
+
+            secondClaims.forEach(outbox ->
+                    claimedEventIds.add(outbox.getEventId()));
+
+            assertEquals(2, firstClaims.size() + secondClaims.size());
+            assertEquals(2, claimedEventIds.size());
+
+        } finally {
+            executor.shutdownNow();
+        }
+    }
 
 
 

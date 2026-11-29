@@ -1,74 +1,102 @@
-# EventFlow — Reliable Webhook Delivery Platform
+# EventFlow — Reliable Webhook Event Infrastructure
 
-**EventFlow** is a Java-based webhook and event delivery platform inspired by modern event infrastructure systems. Its goal is to provide durable event ingestion, asynchronous delivery, configurable retries, failure recovery, and delivery observability.
+**EventFlow** is a Java-based webhook event infrastructure project designed to explore reliable event ingestion, transactional messaging, asynchronous processing, retry handling, and failure recovery.
 
-The project is being developed incrementally, with a focus on backend engineering, distributed systems, reliability, testing, and deployment automation.
+It uses PostgreSQL, the transactional outbox pattern, and Apache Kafka to ensure that accepted events are persisted before asynchronous publication.
 
-> **Project status:** Initial development. Event ingestion and retrieval APIs are under implementation and verification. Features listed as planned are not yet considered complete.
+The project is being developed with a focus on production-oriented backend engineering, distributed systems, reliability, automated testing, and containerized deployment.
 
-## Objectives
+## Current Project Status
 
-- Accept events through REST APIs and persist them reliably.
-- Decouple event ingestion from downstream HTTP delivery.
-- Support retries, dead-letter handling, and manual event replay.
-- Prevent duplicate processing where possible through idempotency.
-- Provide delivery history, event status, and operational metrics.
-- Automate testing, container builds, and deployment workflows.
+**Core event ingestion and asynchronous Kafka publishing are implemented and integration-tested.**
+
+The current implementation includes:
+
+- REST APIs for event creation and retrieval.
+- Atomic persistence of events and outbox records.
+- Asynchronous Kafka publishing through an outbox worker.
+- Configurable retry policies and failure tracking.
+- Outbox claim management and expired-claim recovery.
+- Manual replay of failed events.
+- Docker-based application and infrastructure setup.
+
+Outbound HTTP webhook delivery, destination management, authentication, and production deployment are planned for future phases.
+
+## Architecture
+
+```text
+                  API Client
+                      |
+                      v
+              Spring Boot REST API
+                      |
+                      v
+                Event Service
+                      |
+              Single DB Transaction
+                      |
+              +-------+-------+
+              |               |
+              v               v
+         Webhook Event    Event Outbox
+              |               |
+              +-------+-------+
+                      |
+                      v
+                PostgreSQL
+                      |
+                      v
+              Outbox Worker
+                      |
+                Retry Policy
+                      |
+                      v
+                 Apache Kafka
+                      |
+                      v
+              Future Delivery Workers
+                      |
+                      v
+           Registered Webhook Endpoints
+```
+
+### Event Processing Flow
+
+1. A client submits an event through the REST API.
+2. The application validates the event type and JSON payload.
+3. The event and corresponding outbox record are persisted in the same database transaction.
+4. The outbox worker claims eligible records from PostgreSQL.
+5. Claimed events are published to Kafka.
+6. The outbox record is updated to reflect successful publication or a failed attempt.
+7. Failed publishing attempts are scheduled for retry according to the configured retry policy.
+8. Failed events can be manually replayed through the API.
+
+The transactional outbox pattern prevents the application from committing an event without also persisting the corresponding publication record.
 
 ## Technology Stack
 
 | Component | Technology |
 |---|---|
 | Language | Java 21 |
-| Backend framework | Spring Boot |
+| Backend framework | Spring Boot 4.1.2 |
 | Build tool | Maven |
-| Database | PostgreSQL |
+| Database | PostgreSQL 16 |
 | Database migrations | Flyway |
-| Messaging | Apache Kafka |
+| ORM | Spring Data JPA / Hibernate |
+| Messaging | Apache Kafka 4.3.1 |
 | API documentation | Springdoc OpenAPI |
-| Containerization | Docker |
-| Orchestration | Kubernetes |
-| CI/CD | GitHub Actions |
-| Cloud deployment | AWS |
+| Containerization | Docker, Docker Compose |
+| Health and metrics | Spring Boot Actuator, Micrometer |
 | Testing | JUnit 5, Spring Boot Test, Testcontainers |
-| Observability | Spring Boot Actuator, Micrometer, Prometheus, Grafana |
+| Database testing | PostgreSQL Testcontainers |
 
-Technologies and features will be integrated and verified as development progresses.
+## Implemented Features
 
-## Architecture (Planned)
-
-```text
-API Client
-    |
-    v
-Spring Boot REST API
-    |
-    v
-PostgreSQL
-    |
-    v
-Transactional Outbox
-    |
-    v
-Apache Kafka
-    |
-    v
-Delivery Workers
-    |
-    v
-Registered Webhook Endpoints
-
-Monitoring:
-Application Metrics + Structured Logs + Dashboards
-```
-
-The transactional outbox will help coordinate database persistence and message publication. Delivery workers will handle outbound HTTP requests, retry policies, and delivery status updates.
-
-## Current API Design
-
-### Create an event
+### 1. Event Ingestion API
 
 `POST /api/v1/events`
+
+Accepts and validates incoming events.
 
 Example request:
 
@@ -83,15 +111,76 @@ Example request:
 }
 ```
 
-Expected behavior: validate the request, persist the event, and return an event identifier with HTTP `201 Created`.
+- Validates event type and payload.
+- Requires the payload to be a JSON object.
+- Persists the event and outbox record atomically.
+- Returns HTTP `201 Created` on successful creation.
 
-### Retrieve an event
+### 2. Event Retrieval API
 
 `GET /api/v1/events/{eventId}`
 
-Expected behavior: return the stored event or HTTP `404 Not Found` if the event does not exist.
+Retrieves a previously created event using its unique identifier.
 
-These endpoints are currently being verified; their expected behavior should not be interpreted as a claim that they are already working.
+Returns HTTP `404 Not Found` when the event does not exist.
+
+### 3. Transactional Outbox
+
+- Stores event publication records in PostgreSQL.
+- Uses a single transaction for event and outbox persistence.
+- Uses JSONB for event payload storage.
+- Tracks publication status, attempts, timestamps, and errors.
+- Uses database constraints and indexes for data integrity and efficient claiming.
+
+### 4. Asynchronous Kafka Publishing
+
+- Publishes events asynchronously through a background outbox worker.
+- Uses Kafka event identifiers as message keys.
+- Supports configurable batch size and polling interval.
+- Separates event ingestion from message publication.
+
+### 5. Retry and Failure Handling
+
+- Configurable maximum publishing attempts.
+- Exponential retry delay.
+- Failed publication tracking.
+- Failed events transition to a terminal failure state after retry exhaustion.
+- Manual replay support for failed events.
+
+### 6. Outbox Claim Management
+
+- Uses PostgreSQL `FOR UPDATE SKIP LOCKED` for concurrent claiming.
+- Supports claim leases and expired-claim recovery.
+- Uses claim tokens to prevent stale workers from updating records after a claim has been reclaimed.
+
+### 7. Integration Testing
+
+Integration tests use PostgreSQL Testcontainers and cover important event lifecycle scenarios, including:
+
+- Event and outbox persistence.
+- Transaction rollback.
+- Successful Kafka publication flow (with a controlled publisher in tests).
+- Publishing failures and retry exhaustion.
+- Manual replay.
+- Expired claim recovery.
+- Stale claim token protection.
+- Concurrent worker claiming.
+- API validation and error responses.
+
+**Latest verified test suite:** 19 tests passed, 0 failures, 0 errors.
+
+## API Endpoints
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/api/v1/events` | Create an event |
+| GET | `/api/v1/events/{eventId}` | Retrieve an event |
+| POST | `/api/v1/events/{eventId}/replay` | Replay a failed event |
+| GET | `/actuator/health` | Application health |
+
+Swagger UI:
+
+`http://localhost:8080/swagger-ui.html`
 
 ## Local Development
 
@@ -102,75 +191,124 @@ These endpoints are currently being verified; their expected behavior should not
 - Git
 - Maven Wrapper included in the repository
 
-### Start infrastructure
+### 1. Clone the repository
+
+```powershell
+git clone https://github.com/ANKITSARASWAT12345/eventflow.git
+cd eventflow
+```
+
+### 2. Configure environment variables
+
+Create a `.env` file in the project root:
+
+```env
+POSTGRES_PASSWORD=your_local_development_password
+```
+
+Use your own development password. Do not commit `.env` or real credentials.
+
+### 3. Build the application image
+
+```powershell
+docker build -t eventflow-api:latest .
+```
+
+### 4. Start the complete stack
 
 ```powershell
 docker compose up -d
+```
+
+### 5. Verify services
+
+```powershell
 docker compose ps
 ```
 
-### Build and test
+Check application health:
+
+```powershell
+Invoke-RestMethod http://localhost:8080/actuator/health
+```
+
+Expected status:
+
+```json
+{
+  "status": "UP"
+}
+```
+
+### 6. View application logs
+
+```powershell
+docker compose logs eventflow-api --tail 100
+```
+
+### 7. Run tests
 
 ```powershell
 .\mvnw.cmd clean test
 ```
 
-### Run the application
+## Configuration
 
-```powershell
-.\mvnw.cmd spring-boot:run
-```
+Important configuration properties can be adjusted through `application.yml` and environment variables.
 
-Default local API address:
+| Variable | Purpose |
+|---|---|
+| `DB_URL` | PostgreSQL JDBC connection URL |
+| `DB_USERNAME` | Database username |
+| `DB_PASSWORD` | Database password |
+| `KAFKA_BOOTSTRAP_SERVERS` | Kafka bootstrap server |
+| `POSTGRES_PASSWORD` | PostgreSQL Docker initialization password |
 
-`http://localhost:8080`
+Outbox worker settings, retry limits, retry delay, and batch size are configurable through application properties.
 
-API documentation, when the application starts successfully:
+## Engineering Principles
 
-`http://localhost:8080/swagger-ui.html`
+- Atomic database transactions.
+- Reliable asynchronous event processing.
+- Database-backed message publication.
+- Explicit retry and failure states.
+- Concurrent processing with database-level locking.
+- Version-controlled schema migrations.
+- Automated integration testing.
+- Containerized development environment.
+- Secure handling of configuration and secrets.
 
-Database connection details and development-only credentials are configured for local use. Never commit real passwords, access tokens, AWS credentials, or other secrets.
+## Roadmap
 
-## Engineering Roadmap
+### Completed
 
-- [x] Initial project scaffold
-- [ ] Verify event creation and retrieval APIs
-- [ ] PostgreSQL persistence and Flyway migration verification
-- [ ] Automated unit and integration tests
-- [ ] Transactional outbox and Kafka publishing
-- [ ] Asynchronous delivery workers
-- [ ] Retry policies and dead-letter handling
-- [ ] Idempotency and safe replay
-- [ ] Destination routing and rate limiting
-- [ ] Authentication and webhook signature verification
-- [ ] Docker image and CI pipeline
-- [ ] Kubernetes manifests and Helm chart
-- [ ] AWS deployment within a controlled budget
-- [ ] Metrics, dashboards, and load testing
-- [ ] Architecture documentation and demonstration
+- [x] Spring Boot project setup
+- [x] Event creation and retrieval APIs
+- [x] PostgreSQL persistence
+- [x] Flyway migrations
+- [x] Transactional outbox implementation
+- [x] Kafka publishing worker
+- [x] Configurable retry policy
+- [x] Claim lease and recovery handling
+- [x] Failed event replay
+- [x] API validation and exception handling
+- [x] Integration and concurrency tests
+- [x] Dockerfile and Docker Compose setup
 
-## Reliability Goals
+### Planned
 
-The implementation will be evaluated against concrete failure scenarios:
-
-- Database unavailable during event ingestion
-- Duplicate events and repeated delivery attempts
-- Downstream endpoints returning HTTP 500 or timing out
-- Worker restart during message processing
-- Retry exhaustion and dead-letter handling
-- Recovery after a temporary service outage
-
-Performance results will be documented only after repeatable tests, with test conditions and measured results.
-
-## Development Principles
-
-- Version-controlled database migrations
-- Automated tests and reproducible builds
-- Explicit transaction boundaries
-- Structured logs and traceable event identifiers
-- Secure configuration and secret management
-- Documented architecture decisions
-- Cost-conscious cloud infrastructure
+- [ ] Webhook destination and subscription management
+- [ ] Outbound HTTP delivery workers
+- [ ] HMAC-based webhook signature verification
+- [ ] Delivery attempts and history
+- [ ] Delivery-level retry and dead-letter handling
+- [ ] Tenant isolation and API authentication
+- [ ] Rate limiting and destination-level controls
+- [ ] Prometheus and Grafana dashboards
+- [ ] CI/CD with GitHub Actions
+- [ ] Kubernetes deployment
+- [ ] AWS deployment
+- [ ] Load testing and performance benchmarks
 
 ## License
 
@@ -178,4 +316,4 @@ License to be selected before public release.
 
 ## Author
 
-Developed as a backend engineering portfolio project to explore reliable event processing, Java backend development, distributed systems, and production-oriented DevOps practices.
+Developed as a backend engineering portfolio project to explore reliable event processing, Java backend development, distributed systems, and production-oriented infrastructure.

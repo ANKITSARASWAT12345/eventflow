@@ -1,5 +1,6 @@
 package com.eventflow.outbox;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.stereotype.Service;
 
@@ -10,12 +11,26 @@ import java.util.List;
 @Service
 public class OutboxClaimService {
 
-    private static final Duration LEASE_DURATION = Duration.ofMinutes(2);
+
 
     private final EventOutboxRepository outboxRepository;
 
-    public OutboxClaimService(EventOutboxRepository outboxRepository) {
+    private final Duration leaseDuration;
+
+    public OutboxClaimService(
+            EventOutboxRepository outboxRepository,
+            @Value("${eventflow.outbox.worker.lease-duration:2m}")
+            Duration leaseDuration
+    ) {
+        if (leaseDuration == null || leaseDuration.isZero()
+                || leaseDuration.isNegative()) {
+            throw new IllegalArgumentException(
+                    "Lease duration must be positive"
+            );
+        }
+
         this.outboxRepository = outboxRepository;
+        this.leaseDuration = leaseDuration;
     }
 
     @Transactional
@@ -40,7 +55,7 @@ public class OutboxClaimService {
     @Transactional
     public int recoverExpiredClaims() {
 
-        Instant leaseExpiry = Instant.now().minus(LEASE_DURATION);
+        Instant leaseExpiry = Instant.now().minus(leaseDuration);
 
         List<EventOutbox> expiredEvents =
                 outboxRepository.findExpiredClaims(leaseExpiry);

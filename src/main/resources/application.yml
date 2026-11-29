@@ -55,5 +55,6 @@ eventflow:
 
     worker:
       enabled: true
+      lease-duration: 2m
 
     poll-interval-ms: 5000

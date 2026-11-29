@@ -1,0 +1,10 @@
+
+.git
+.idea
+.mvn/wrapper/maven-wrapper.jar
+target
+.env
+.env.*
+*.log
+logs
+HELP.md
