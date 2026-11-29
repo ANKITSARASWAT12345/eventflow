@@ -93,6 +93,9 @@ services:
     restart: unless-stopped
 
   eventflow-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
     image: eventflow-api:latest
     container_name: eventflow-api
     ports:

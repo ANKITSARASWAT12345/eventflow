@@ -690,6 +690,35 @@ class WebhookEventIntegrationTest {
         assertEquals("ACCEPTED", eventStatus);
     }
 
+    @Test
+    void listEventsShouldSupportPaginationAndOptionalFilters() throws Exception {
+        mockMvc.perform(get("/api/v1/events")
+                        .param("page", "0")
+                        .param("size", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isArray())
+                .andExpect(jsonPath("$.totalElements").value(0));
+
+        String requestBody = """
+                {
+                  "eventType": "order.created",
+                  "payload": {"orderId": "ORD-LIST-101"}
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/events")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(requestBody))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(get("/api/v1/events")
+                        .param("eventType", "order"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].eventType")
+                        .value("order.created"));
+    }
+
 
     @Test
     void activeClaimShouldNotBeRecovered() throws Exception {
