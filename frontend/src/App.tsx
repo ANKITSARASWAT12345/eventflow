@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import DashboardLayout from './layouts/DashboardLayout'
 import OverviewPage from './pages/OverviewPage'
 import EventsPage from './pages/EventsPage'
+import DestinationsPage from './pages/DestinationsPage'
 
 function PlaceholderPage({ title }: { title: string }) {
     return (
@@ -21,10 +22,7 @@ function App() {
             <Route element={<DashboardLayout />}>
                 <Route path="/" element={<OverviewPage />} />
                 <Route path="/events" element={<EventsPage />} />
-                <Route
-                    path="/destinations"
-                    element={<PlaceholderPage title="Destinations" />}
-                />
+                <Route path="/destinations" element={<DestinationsPage />} />
                 <Route
                     path="/deliveries"
                     element={<PlaceholderPage title="Deliveries" />}

@@ -52,7 +52,7 @@ services:
     environment:
       POSTGRES_DB: eventflow
       POSTGRES_USER: eventflow
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Ankit@1947}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-EventFlowLocal2026!}
     ports:
       - "127.0.0.1:5434:5432"
     volumes:
@@ -103,7 +103,7 @@ services:
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/eventflow
       DB_USERNAME: eventflow
-      DB_PASSWORD: ${POSTGRES_PASSWORD:?EventFlowLocal2026!}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-EventFlowLocal2026!}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9093
     depends_on:
       postgres:
