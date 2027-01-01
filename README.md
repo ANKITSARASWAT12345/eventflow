@@ -4,7 +4,7 @@
 
 It uses PostgreSQL, the transactional outbox pattern, and Apache Kafka to ensure that accepted events are persisted before asynchronous publication.
 
-The project is being developed with a focus on production-oriented backend engineering, distributed systems, reliability, automated testing, and containerized deployment.
+The project is being developed with a focus on production-oriented backend engineering, distributed system, reliability, automated testing, and containerized deployment.
 
 ## Current Project Status
 
